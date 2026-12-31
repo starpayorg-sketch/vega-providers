@@ -367,13 +367,6 @@ function buildSevenMoviesBackups(
         headers: SEVEN_HEADERS,
       },
       {
-        server: "7Movies · Cinezo",
-        quality: "Auto",
-        link: `https://player.cinezo.live/embed/tv/${tmdb}/${season}/${episode}?autoplay=true`,
-        type: "embed",
-        headers: SEVEN_HEADERS,
-      },
-      {
         server: "7Movies · VidQueen",
         quality: "Auto",
         link: `https://player.vidqueen.st/embed/tv/${tmdb}/${season}/${episode}?primarycolor=e8e6e1&autoplay=true`,
@@ -401,6 +394,13 @@ function buildSevenMoviesBackups(
         type: "embed",
         headers: SEVEN_HEADERS,
       },
+      {
+        server: "7Movies · Cinezo",
+        quality: "Auto",
+        link: `https://player.cinezo.live/embed/tv/${tmdb}/${season}/${episode}?autoplay=true`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
     ];
   }
 
@@ -409,13 +409,6 @@ function buildSevenMoviesBackups(
       server: "7Movies Backup (Player)",
       quality: "Auto",
       link: `${SEVEN_MOVIES}/movie/${tmdb}/watch`,
-      type: "embed",
-      headers: SEVEN_HEADERS,
-    },
-    {
-      server: "7Movies · Cinezo",
-      quality: "Auto",
-      link: `https://player.cinezo.live/embed/movie/${tmdb}?autoplay=true`,
       type: "embed",
       headers: SEVEN_HEADERS,
     },
@@ -444,6 +437,13 @@ function buildSevenMoviesBackups(
       server: "7Movies · Vidly",
       quality: "Auto",
       link: `https://vidly.pro/movie/${tmdb}?autoplay=true`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · Cinezo",
+      quality: "Auto",
+      link: `https://player.cinezo.live/embed/movie/${tmdb}?autoplay=true`,
       type: "embed",
       headers: SEVEN_HEADERS,
     },
@@ -552,8 +552,9 @@ export const getStream = async function ({
     );
   }
 
-  // Play4u embed card or TV episode: Play4u primary + fast bounded Streamrip check + 7Movies backups
+  // Play4u primary -> 7Movies secondary -> Streamrip direct HLS/MKV links fallback
   pushUnique(play4u);
+  sevenBackups.forEach(pushUnique);
   const pageUrl =
     cleanUrl.indexOf("streamrip.fun/") !== -1 ? cleanUrl : meta.pageUrl || "";
   if (pageUrl) {
@@ -590,7 +591,6 @@ export const getStream = async function ({
       resolvedList.forEach(pushUnique);
     } catch {}
   }
-  sevenBackups.forEach(pushUnique);
 
   if (results.length) return results;
   throw new Error("No streams available for this title.");

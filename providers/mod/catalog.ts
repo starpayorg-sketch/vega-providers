@@ -4,6 +4,18 @@ export const catalog = [
     filter: "",
   },
   {
+    title: "K-Drama",
+    filter: "/language/korean",
+  },
+  {
+    title: "C-Drama",
+    filter: "/language/chinese",
+  },
+  {
+    title: "Dual Audio",
+    filter: "/dual-audio",
+  },
+  {
     title: "Netflix",
     filter: "/ott/netflix",
   },
@@ -18,6 +30,26 @@ export const catalog = [
 ];
 
 export const genres = [
+  {
+    title: "Korean",
+    filter: "/language/korean",
+  },
+  {
+    title: "Chinese",
+    filter: "/language/chinese",
+  },
+  {
+    title: "Japanese",
+    filter: "/language/japanese",
+  },
+  {
+    title: "Thai",
+    filter: "/language/thai",
+  },
+  {
+    title: "Asian Movies",
+    filter: "/asian-movies-2",
+  },
   {
     title: "Apple TV+",
     filter: "/ott/apple-tv",

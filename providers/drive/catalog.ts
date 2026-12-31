@@ -4,6 +4,14 @@ export const catalog = [
     filter: "",
   },
   {
+    title: "K-Drama",
+    filter: "category/k-drama/",
+  },
+  {
+    title: "Dual Audio",
+    filter: "category/dual-audio/",
+  },
+  {
     title: "Anime",
     filter: "category/anime/",
   },
@@ -18,6 +26,10 @@ export const catalog = [
 ];
 
 export const genres = [
+  {
+    title: "Hindi Dubbed",
+    filter: "/category/hindi-dubbed",
+  },
   {
     title: "Action",
     filter: "/category/action",

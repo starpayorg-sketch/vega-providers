@@ -4,6 +4,18 @@ export const catalog = [
     filter: "",
   },
   {
+    title: "K-Drama",
+    filter: "korean-series",
+  },
+  {
+    title: "C-Drama",
+    filter: "chinese-series",
+  },
+  {
+    title: "Dual Audio Series",
+    filter: "dual-audio-series",
+  },
+  {
     title: "Netflix",
     filter: "web-series/netflix",
   },
