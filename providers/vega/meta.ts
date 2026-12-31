@@ -62,12 +62,12 @@ export const getMeta = async ({
     });
     const $ = cheerio.load(response.data);
     const infoContainer = $(
-      ".entry-content, .post-content, .post-inner, .page-body",
+      ".entry-content, .post-content, .post-inner, .page-body, main#main-content, main, article",
     ).first();
     const cleanContainer = infoContainer.clone();
     cleanContainer
       .find(
-        "#comments, .comments-area, #respond, .comments, .related-posts, footer, script, style, .sidebar, .widget",
+        "#comments, .comments-area, #respond, .comments, .related-posts, .tg-banner, .post-tags, .vm3-premium-nav, footer, script, style, .sidebar, .widget",
       )
       .remove();
 
@@ -158,22 +158,52 @@ export const getMeta = async ({
 
     // Try to find the HR before the download buttons if possible
     const firstButton = $(".dwd-button, a[href*='nexdrive'], a[href*='vcloud'], a[href*='fastdl'], a[href*='hubcloud']").first();
+    let list = hr?.nextAll();
     if (firstButton.length > 0) {
-      const containerP = firstButton.closest("p");
+      const containerP = firstButton.closest("p, div");
       let prev = containerP.prev();
       while (prev.length && !prev.is("hr")) {
         prev = prev.prev();
       }
       if (prev.is("hr")) {
         hr = prev;
+        list = hr.nextAll();
+      } else if (!hr || !hr.length) {
+        // Newer theme layouts omit <hr> dividers before download headings.
+        let startNode = containerP;
+        let cursor = containerP.prev();
+        for (let steps = 0; cursor.length && steps < 30; steps++) {
+          if (
+            cursor.is("hr") ||
+            cursor.find("img").length > 0 ||
+            /screenshots|synopsis|plot|series\s*info|movie\s*info/i.test(cursor.text())
+          ) {
+            break;
+          }
+          startNode = cursor;
+          cursor = cursor.prev();
+        }
+        const collected = [startNode.get(0), ...startNode.nextAll().toArray()].filter(
+          (node): node is NonNullable<typeof node> => Boolean(node),
+        );
+        list = $(collected);
       }
     }
 
-    const list = hr?.nextAll();
     const links: Link[] = [];
+    let reachedFooter = false;
     list.each((index, element: any) => {
+      if (reachedFooter) return;
       element = $(element);
-      
+
+      if (
+        element.is("footer, #comments, .comments-area, .tg-banner, .post-tags, .vm3-premium-nav") ||
+        element.find("#comments, .comments-area, .tg-banner").length > 0
+      ) {
+        reachedFooter = true;
+        return;
+      }
+
       if (element.is("hr") || element.is("style") || element.is("script")) return;
 
       // Ignore elements that are button containers themselves
@@ -246,9 +276,14 @@ export const getMeta = async ({
 
       let btn;
       if (type === "series") {
-        // For series: ONLY V-Cloud links are valid episode links. Never pick Batch/Zip!
+        // For series: V-Cloud / HubCloud links are valid episode lists. Never pick Batch/Zip!
         btn = nextP
-          .find("a:contains('V-Cloud'), a:contains('vcloud'), a[href*='vcloud']")
+          .find("a:contains('V-Cloud'), a:contains('vcloud'), a[href*='vcloud'], a:contains('HubCloud'), a[href*='hubcloud']")
+          .filter((_, a) => {
+            const txt = $(a).text().toLowerCase();
+            const href = ($(a).attr("href") || "").toLowerCase();
+            return !txt.includes("zip") && !txt.includes("batch") && !href.includes("zip") && !href.includes("batch");
+          })
           .first();
         if (!btn.length) {
           // Fallback to other episode anchors ONLY if they are not Batch/Zip
@@ -267,9 +302,9 @@ export const getMeta = async ({
             .first();
         }
       } else {
-        // For movies: V-Cloud first, then G-Direct, then others
+        // For movies: V-Cloud / HubCloud first, then G-Direct, then others
         btn = nextP
-          .find("a:contains('V-Cloud'), a:contains('vcloud'), a[href*='vcloud']")
+          .find("a:contains('V-Cloud'), a:contains('vcloud'), a[href*='vcloud'], a:contains('HubCloud'), a[href*='hubcloud']")
           .first();
         if (!btn.length) {
           btn = nextP

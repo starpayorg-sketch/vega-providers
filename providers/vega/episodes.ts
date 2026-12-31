@@ -19,15 +19,19 @@ export const getEpisodes = async function ({
     const res = await axios.get(context.requestUrl, {
       headers: {
         ...headers,
-        cookie:
-          "ext_name=ojplmecpdpgccookcobabopnaifgidhf; cf_clearance=6yZYfXQxBgjaD1eacR5zZCz7njssbxjtSZZCElTOGk0-1764836255-1.2.1.1-bzHvDcDRLp6AAYo7qvGVzJ6Gk6zaqAepuGiGhAWCGYL.ZDpw5yI4TkUIXDgAnEhGCZ9J5X2_OagzgeMHZrd8rzeyAFQXj0dmYMErcfII7_Rhq5kZ4kAtS0tl9PtaNKKd2m4taIufySXCCstl3iNLMODTjbsW_KZi8U8DauOdGSAhBd1DCGxvLlAOM.snfkhb0yQiVJcLW8Bv9IeKQac0ar_TKkV6QexqNZYiyRXnE7E; xla=s4t",
-        "user-agent":
+        Referer: new URL(context.requestUrl).origin + "/",
+        "User-Agent":
+          headers?.["User-Agent"] ||
+          headers?.["user-agent"] ||
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
       },
+      timeout: 10000,
     });
     const $ = cheerio.load(res.data);
-    const container = $(".entry-content,.entry-inner");
-    $(".unili-content,.code-block-1").remove();
+    const container = $(
+      ".entry-content,.entry-inner,main#main-content,main",
+    ).first();
+    container.find(".unili-content,.code-block-1").remove();
     const episodes: EpisodeLink[] = [];
     container.find("h3, h4, h5, p").each((index, element) => {
       const el = $(element);
@@ -44,8 +48,14 @@ export const getEpisodes = async function ({
           nextP = nextP.next();
         }
 
-        const vcloudLink = nextP.find("a[href*='vcloud'], a[href*='hubcloud']").attr("href");
-        const vegadriveLink = nextP.find("a[href*='vegadrive']").attr("href");
+        const vcloudLink = nextP
+          .find(
+            "a[href*='vcloud'], a[href*='hubcloud'], a:contains('V-Cloud'), a:contains('HubCloud')",
+          )
+          .attr("href");
+        const vegadriveLink = nextP
+          .find("a[href*='vegadrive'], a:contains('Vega Drive')")
+          .attr("href");
         let link = "";
         if (vcloudLink && vegadriveLink) {
           link = JSON.stringify({ hubcloud: vcloudLink, vegadrive: vegadriveLink });
@@ -65,6 +75,31 @@ export const getEpisodes = async function ({
         }
       }
     });
+
+    // Fallback for single-file / batch-pack Nexdrive pages without episode headings (e.g. HubCloud-Direct zip packs).
+    if (episodes.length === 0) {
+      const directCloud = container
+        .find("a[href*='vcloud'], a[href*='hubcloud'], a:contains('V-Cloud'), a:contains('HubCloud')")
+        .attr("href");
+      const directVd = container
+        .find("a[href*='vegadrive'], a:contains('Vega Drive')")
+        .attr("href");
+      const directFastdl = container
+        .find("a[href*='fastdl'], a:contains('G-Direct')")
+        .attr("href");
+      const fallbackLink =
+        directCloud && directVd
+          ? JSON.stringify({ hubcloud: directCloud, vegadrive: directVd })
+          : directCloud || directVd || directFastdl || "";
+      if (fallbackLink) {
+        const headingText = $("title, h1, .post-title").text();
+        const isPack = /\b(?:zip|batch|complete\s*pack)\b/i.test(headingText);
+        episodes.push({
+          title: isPack ? "Complete Pack" : "Episode 1",
+          link: fallbackLink,
+        });
+      }
+    }
 
     const quickDownload = await providerContext.kvStore?.get<boolean>("vega_quickDownload");
     const skipTimings = await providerContext.kvStore?.get<boolean>("vega_skipTimings");

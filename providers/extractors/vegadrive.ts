@@ -28,6 +28,7 @@ export async function vegadriveExtractor(
       pageRes = await axios.get(finalUrl, {
         headers: baseHeaders,
         maxRedirects: 0,
+        timeout: 4500,
         validateStatus: (status: number) => status >= 200 && status < 400,
       });
       const location = pageRes.headers?.location || pageRes.headers?.Location;
@@ -69,6 +70,7 @@ export async function vegadriveExtractor(
           const dRes = await axios.get(dUrl, {
             headers: reqHeaders,
             maxRedirects: 0,
+            timeout: 4500,
             validateStatus: (s: number) => s >= 200 && s < 400,
           });
 
@@ -99,9 +101,10 @@ export async function vegadriveExtractor(
             const pxMatch =
               targetLoc.match(/\/u\/([a-zA-Z0-9_-]+)/) || targetLoc.match(/\/file\/([a-zA-Z0-9_-]+)/);
             if (pxMatch) {
+              // Use pixeldrain.dev mirror since pixeldrain.com is blocked on several ISPs.
               streams.push({
                 server: 'Pixeldrain',
-                link: `https://pixeldrain.com/api/file/${pxMatch[1]}`,
+                link: `https://pixeldrain.dev/api/file/${pxMatch[1]}?download`,
                 type: 'mp4',
               });
             }

@@ -77,6 +77,49 @@ async function orderVegaStreams(
   return [...preferred, ...rest];
 }
 
+function extractFastdlStream(html: unknown): Stream | null {
+  if (typeof html !== "string") return null;
+  const m = html.match(/reurl\s*=\s*["']([^"']+)["']/);
+  if (!m?.[1]) return null;
+  let targetUrl = m[1];
+  if (targetUrl.includes("link=")) {
+    const raw = targetUrl.split("link=")[1];
+    try {
+      targetUrl = decodeURIComponent(raw);
+    } catch {
+      targetUrl = raw;
+    }
+  }
+  if (!targetUrl.includes("googleusercontent.com") && !targetUrl.startsWith("http")) {
+    return null;
+  }
+  return {
+    server: "Instant (Google CDN)",
+    link: targetUrl,
+    type: "mkv",
+  };
+}
+
+async function resolveFastdlUrl(
+  fastdlUrl: string,
+  referer: string,
+  axios: ProviderContext["axios"],
+  commonHeaders: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Stream | null> {
+  try {
+    const fastdlRes = await axios.get(fastdlUrl, {
+      headers: { ...commonHeaders, Referer: referer },
+      signal,
+      timeout: 7000,
+    });
+    return extractFastdlStream(fastdlRes.data);
+  } catch (e: any) {
+    console.log("FastDL error:", e?.message);
+    return null;
+  }
+}
+
 export async function getStream({
   link,
   type,
@@ -93,6 +136,14 @@ export async function getStream({
   const { axios, cheerio, commonHeaders } = providerContext;
   try {
     const streamLinks: Stream[] = [];
+    const pushUnique = (items: Array<Stream | null | undefined> | undefined) => {
+      if (!Array.isArray(items)) return;
+      for (const s of items) {
+        if (s?.link && !streamLinks.some((existing) => existing.link === s.link)) {
+          streamLinks.push(s);
+        }
+      }
+    };
     console.log("dotlink", link);
 
     let hubcloudUrl = link;
@@ -111,16 +162,51 @@ export async function getStream({
       hubcloudUrl = "";
     }
 
+    // Direct fastdl episode links (from G-Direct [Instant] lists) resolve straight to Google CDN.
+    if (!vegadriveUrl && /fastdl\./i.test(hubcloudUrl)) {
+      const directFastdl = await resolveFastdlUrl(
+        hubcloudUrl,
+        hubcloudUrl.split("/").slice(0, 3).join("/"),
+        axios,
+        commonHeaders,
+        signal,
+      );
+      if (directFastdl) {
+        return await orderVegaStreams([directFastdl], providerContext, isDownload);
+      }
+    }
+
+    if (vegadriveUrl && hubcloudUrl) {
+      const [vdStreams, hcStreams] = await Promise.all([
+        vegadriveExtractor(vegadriveUrl, axios, providerContext).catch((e: any) => {
+          console.log("vegadrive error:", e?.message);
+          return [] as Stream[];
+        }),
+        hubcloudExtractor(
+          hubcloudUrl,
+          signal,
+          axios,
+          cheerio,
+          commonHeaders,
+          providerContext,
+          isDownload,
+          "vega",
+        ).catch((e: any) => {
+          console.log("hubcloud error:", e?.message);
+          return [] as Stream[];
+        }),
+      ]);
+      pushUnique(vdStreams);
+      pushUnique(hcStreams);
+      if (streamLinks.length > 0) {
+        return await orderVegaStreams(streamLinks, providerContext, isDownload);
+      }
+      return [];
+    }
+
     if (vegadriveUrl) {
       try {
-        const vdStreams = await vegadriveExtractor(vegadriveUrl, axios, providerContext);
-        if (Array.isArray(vdStreams)) {
-          for (const s of vdStreams) {
-            if (!streamLinks.some((existing) => existing.link === s.link)) {
-              streamLinks.push(s);
-            }
-          }
-        }
+        pushUnique(await vegadriveExtractor(vegadriveUrl, axios, providerContext));
       } catch (e: any) {
         console.log("vegadrive error:", e?.message);
       }
@@ -139,127 +225,75 @@ export async function getStream({
         const dotlinkRes = await axios.get(link, {
           headers: { ...commonHeaders, Referer: link.split("/").slice(0, 3).join("/") },
           signal,
-          timeout: 10000,
+          timeout: 8000,
         });
         const dotlinkText = dotlinkRes.data;
+        const inlineFastdl = extractFastdlStream(dotlinkText);
+        if (inlineFastdl) {
+          pushUnique([inlineFastdl]);
+        }
+
         const $ = cheerio.load(dotlinkText);
 
         // 1. FastDL / G-Direct (Instant Google CDN stream)
         const gDirectLink = $(
           "a:contains('G-Direct'), a:contains('Instant'), a[href*='fastdl']",
         ).attr("href");
-        if (gDirectLink) {
-          try {
-            const fastdlRes = await axios.get(gDirectLink, {
-              headers: { ...commonHeaders, Referer: link },
-              signal,
-              timeout: 10000,
-            });
-            const m = fastdlRes.data.match(/reurl\s*=\s*["']([^"']+)["']/);
-            if (m) {
-              const targetUrl = m[1].includes("link=")
-                ? decodeURIComponent(m[1].split("link=")[1])
-                : m[1];
-              if (
-                targetUrl.includes("googleusercontent.com") ||
-                targetUrl.startsWith("http")
-              ) {
-                streamLinks.push({
-                  server: "Instant (Google CDN)",
-                  link: targetUrl,
-                  type: "mkv",
-                });
-              }
-            }
-          } catch (e: any) {
-            console.log("FastDL error:", e?.message);
-          }
-        }
 
         // 2. V-Cloud / HubCloud & VegaDrive
-        const vegadriveAnchor = $(
+        const pageVdLink = $(
           "a:contains('Vega Drive'), a[href*='vegadrive']",
-        );
-        const pageVdLink = vegadriveAnchor.attr("href");
-        if (pageVdLink) {
-          try {
-            const vdStreams = await vegadriveExtractor(pageVdLink, axios, providerContext);
-            if (Array.isArray(vdStreams)) {
-              for (const s of vdStreams) {
-                if (!streamLinks.some((existing) => existing.link === s.link)) {
-                  streamLinks.push(s);
-                }
-              }
-            }
-          } catch (e: any) {
-            console.log("vegadrive dotlink error:", e?.message);
-          }
-        }
-
+        ).attr("href");
         const vcloudAnchor = $(
-          "a:contains('V-Cloud'), a[href*='vcloud'], a[href*='hubcloud']",
+          "a:contains('V-Cloud'), a:contains('HubCloud'), a[href*='vcloud'], a[href*='hubcloud']",
         );
         const vlink =
           vcloudAnchor.attr("href") ||
-          (dotlinkText.match(/<a\s+href="([^"]*cloud\.[^"]*)"/i) || [])[1];
-        if (vlink) {
-          try {
-            const hcStreams = await hubcloudExtractor(
-              vlink,
-              signal,
-              axios,
-              cheerio,
-              commonHeaders,
-              providerContext,
-              isDownload,
-              "vega",
-            );
-            if (Array.isArray(hcStreams)) {
-              for (const s of hcStreams) {
-                if (!streamLinks.some((existing) => existing.link === s.link)) {
-                  streamLinks.push(s);
-                }
-              }
-            }
-          } catch (e: any) {
-            console.log("HubCloud vcloud error:", e?.message);
-          }
-        }
+          (typeof dotlinkText === "string"
+            ? (dotlinkText.match(/<a\s+href="([^"]*cloud\.[^"]*)"/i) || [])[1]
+            : undefined);
 
         // 3. Filepress link
-        try {
-          const filepressAnchor = $(
-            '.btn.btn-sm.btn-outline[style*="rgb(252,185,0)"], a:contains("Filepress"), a[href*="filepress"], a[href*="filebee"]',
-          ).first();
-          const filepressLink =
-            filepressAnchor.attr("href") || filepressAnchor.parent().attr("href");
-          if (filepressLink) {
-            const filepressID = filepressLink.split("/").pop();
-            const filepressBaseUrl = filepressLink
-              .split("/")
-              .slice(0, -2)
-              .join("/");
-            const filepressTokenRes = await axios.post(
-              filepressBaseUrl + "/api/file/downlaod/",
-              {
-                id: filepressID,
-                method: "indexDownlaod",
-                captchaValue: null,
-              },
-              {
-                headers: {
-                  "Content-Type": "application/json",
-                  Referer: filepressBaseUrl,
-                },
-                timeout: 10000,
-              },
-            );
-            if (filepressTokenRes.data?.status) {
-              const filepressToken = filepressTokenRes.data?.data;
-              const filepressStreamLink = await axios.post(
-                filepressBaseUrl + "/api/file/downlaod2/",
+        const filepressAnchor = $(
+          '.btn.btn-sm.btn-outline[style*="rgb(252,185,0)"], a:contains("Filepress"), a[href*="filepress"], a[href*="filebee"]',
+        ).first();
+        const filepressLink =
+          filepressAnchor.attr("href") || filepressAnchor.parent().attr("href");
+
+        const [fastdlStream, vdStreams, hcStreams, fpStream] = await Promise.all([
+          !inlineFastdl && gDirectLink
+            ? resolveFastdlUrl(gDirectLink, link, axios, commonHeaders, signal)
+            : Promise.resolve(null),
+          pageVdLink
+            ? vegadriveExtractor(pageVdLink, axios, providerContext).catch((e: any) => {
+                console.log("vegadrive dotlink error:", e?.message);
+                return [] as Stream[];
+              })
+            : Promise.resolve([] as Stream[]),
+          vlink
+            ? hubcloudExtractor(
+                vlink,
+                signal,
+                axios,
+                cheerio,
+                commonHeaders,
+                providerContext,
+                isDownload,
+                "vega",
+              ).catch((e: any) => {
+                console.log("HubCloud vcloud error:", e?.message);
+                return [] as Stream[];
+              })
+            : Promise.resolve([] as Stream[]),
+          (async (): Promise<Stream | null> => {
+            if (!filepressLink) return null;
+            try {
+              const filepressID = filepressLink.split("/").pop();
+              const filepressBaseUrl = filepressLink.split("/").slice(0, -2).join("/");
+              const filepressTokenRes = await axios.post(
+                filepressBaseUrl + "/api/file/downlaod/",
                 {
-                  id: filepressToken,
+                  id: filepressID,
                   method: "indexDownlaod",
                   captchaValue: null,
                 },
@@ -268,21 +302,48 @@ export async function getStream({
                     "Content-Type": "application/json",
                     Referer: filepressBaseUrl,
                   },
-                  timeout: 10000,
+                  signal,
+                  timeout: 3500,
                 },
               );
-              if (filepressStreamLink.data?.data?.[0]) {
-                streamLinks.push({
-                  server: "filepress",
-                  link: filepressStreamLink.data.data[0],
-                  type: "mkv",
-                });
+              if (filepressTokenRes.data?.status) {
+                const filepressToken = filepressTokenRes.data?.data;
+                const filepressStreamLink = await axios.post(
+                  filepressBaseUrl + "/api/file/downlaod2/",
+                  {
+                    id: filepressToken,
+                    method: "indexDownlaod",
+                    captchaValue: null,
+                  },
+                  {
+                    headers: {
+                      "Content-Type": "application/json",
+                      Referer: filepressBaseUrl,
+                    },
+                    signal,
+                    timeout: 3500,
+                  },
+                );
+                if (filepressStreamLink.data?.data?.[0]) {
+                  return {
+                    server: "filepress",
+                    link: filepressStreamLink.data.data[0],
+                    type: "mkv",
+                  };
+                }
               }
+            } catch (error: any) {
+              console.log("filepress error:", error?.message);
             }
-          }
-        } catch (error: any) {
-          console.log("filepress error:", error?.message);
-        }
+            return null;
+          })(),
+        ]);
+
+        // Deterministic order preserves existing playback/download ranking without sequential stalls.
+        pushUnique([fastdlStream]);
+        pushUnique(vdStreams);
+        pushUnique(hcStreams);
+        pushUnique([fpStream]);
       } catch (err: any) {
         console.log("dotlink error:", err?.message);
       }

@@ -1,6 +1,7 @@
 import { throwProviderError } from "../providerErrors";
 import { ProviderContext } from "../types";
 import { gofileExtractor } from "./gofile";
+import { transferitExtractor } from "./transferit";
 
 const HUBCLOUD_FALLBACK_HOSTS = [
   "hubcloud.mov",
@@ -257,27 +258,97 @@ async function fetchInitialHubCloudPage(
   }
 }
 
+function decodeBase64Flexible(value: string): string {
+  if (!value) return "";
+  try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    return atob(normalized + "=".repeat(padLen));
+  } catch {
+    return "";
+  }
+}
+
 const hubcloudDecode = function (value: string) {
   if (value === undefined) {
     return "";
   }
-  return atob(value.toString());
+  return decodeBase64Flexible(value.toString());
 };
 
 const extractUrlFromScript = (html: string): string => {
+  if (typeof html !== "string") return "";
   const doubleAtobMatch = html.match(
-    /(?:var|let|const)\s+\w+\s*=\s*atob\(atob\(['"]([^'"]+)['"]\)\)/,
+    /(?:var|let|const)\s+\w+\s*=\s*atob\(\s*atob\(\s*['"]([^'"]+)['"]\s*\)\s*\)/,
   );
   if (doubleAtobMatch?.[1]) {
-    return atob(atob(doubleAtobMatch[1]));
+    const decoded = decodeBase64Flexible(decodeBase64Flexible(doubleAtobMatch[1]));
+    if (decoded) return decoded;
   }
-  const plainMatch = html.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
+  const singleAtobMatch = html.match(
+    /(?:var|let|const)\s+url\s*=\s*atob\(\s*['"]([^'"]+)['"]\s*\)/,
+  );
+  if (singleAtobMatch?.[1]) {
+    const decoded = decodeBase64Flexible(singleAtobMatch[1]);
+    if (decoded) return decoded;
+  }
+  const plainMatch = html.match(/(?:var|let|const)\s+url\s*=\s*['"]([^'"]+)['"]/);
   return (
     hubcloudDecode(plainMatch?.[1]?.split("r=")?.[1] ?? "") ||
     plainMatch?.[1] ||
     ""
   );
 };
+
+async function verifyDirectMediaUrl(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  axios: any,
+): Promise<boolean> {
+  if (!axios || typeof axios.get !== "function") return true;
+  try {
+    const res = await axios.get(url, {
+      headers: { ...headers, Range: "bytes=0-0" },
+      signal,
+      maxRedirects: 5,
+      timeout: 3000,
+      validateStatus: () => true,
+    });
+    const status = res?.status;
+    if (typeof status === "number" && status >= 400) {
+      return false;
+    }
+    if (isHtmlResponse(res?.headers, res?.data)) {
+      return false;
+    }
+    const ctRaw =
+      typeof res?.headers?.get === "function"
+        ? res.headers.get("content-type")
+        : res?.headers?.["content-type"] || res?.headers?.["Content-Type"];
+    if (
+      typeof ctRaw === "string" &&
+      /application\/xml|text\/xml|application\/json/i.test(ctRaw)
+    ) {
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    if (typeof err?.response?.status === "number" && err.response.status >= 400) {
+      return false;
+    }
+    const code = String(err?.code || err?.cause?.code || "");
+    if (
+      signal?.aborted ||
+      /^(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|ECONNABORTED|ERR_NETWORK|UND_ERR_)/.test(
+        code,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+}
 
 const getPixelDrainUrl = (html: string) => {
   const match = html.match(/var\s+pxl\s*=\s*['"]([^'"]+)['"];?/i);
@@ -340,10 +411,7 @@ export async function hubcloudExtractor(
   providerValue?: string,
 ) {
   try {
-    if (!headers["Cookie"]) {
-      headers["Cookie"] =
-        "ext_name=ojplmecpdpgccookcobabopnaifgidhf; xla=s4t; cf_clearance=woQrFGXtLfmEMBEiGUsVHrUBMT8s3cmguIzmMjmvpkg-1770053679-1.2.1.1-xBrQdciOJsweUF6F2T_OtH6jmyanN_TduQ0yslc_XqjU6RcHSxI7.YOKv6ry7oYo64868HYoULnVyww536H2eVI3R2e4wKzsky6abjPdfQPxqpUaXjxfJ02o6jl3_Vkwr4uiaU7Wy596Vdst3y78HXvVmKdIohhtPvp.vZ9_L7wvWdce0GRixjh_6JiqWmWMws46hwEt3hboaS1e1e4EoWCvj5b0M_jVwvSxBOAW5emFzvT3QrnRh4nyYmKDERnY";
-    }
+    const reqHeaders: Record<string, string> = { ...headers };
     console.log("hubcloudExtractor", link);
     // console.log("headers", headers);
     const streamLinks: any[] = [];
@@ -351,7 +419,7 @@ export async function hubcloudExtractor(
 
     const initialPage = await fetchInitialHubCloudPage(
       link,
-      headers,
+      reqHeaders,
       signal,
       axios,
       openWebView,
@@ -365,18 +433,17 @@ export async function hubcloudExtractor(
 
     // Check if initial page contains any direct Gofile download button/links
     const vLinkGofileBtns = $vLink("a[href*='gofile.io']");
+    const preTasks: Array<Promise<any>> = [];
     for (const el of vLinkGofileBtns) {
       const gfHref = $vLink(el).attr("href");
       if (gfHref) {
-        const gfStream = await resolveGofileLink(gfHref, axios, providerContext);
-        if (gfStream && !streamLinks.some((s) => s.link === gfStream.link)) {
-          streamLinks.push(gfStream);
-        }
+        preTasks.push(resolveGofileLink(gfHref, axios, providerContext));
       }
     }
 
     let vcloudLink =
       extractUrlFromScript(vLinkText) ||
+      $vLink("a#download[href]").attr("href") ||
       $vLink(".fa-file-download.fa-lg").parent().attr("href") ||
       resolvedLink;
     console.log("vcloudLink", vcloudLink);
@@ -387,61 +454,83 @@ export async function hubcloudExtractor(
 
     // If vcloudLink is directly a Gofile URL
     if (vcloudLink?.includes("gofile.io")) {
-      const gfStream = await resolveGofileLink(vcloudLink, axios, providerContext);
+      preTasks.push(resolveGofileLink(vcloudLink, axios, providerContext));
+    }
+
+    let vcloudText = "";
+    const step2Promise =
+      vcloudLink && !vcloudLink.includes("gofile.io") && vcloudLink !== resolvedLink
+        ? (async () => {
+            try {
+              const vcloudRes = await axios.get(vcloudLink, { headers: reqHeaders, signal });
+              return typeof vcloudRes.data === "string" ? vcloudRes.data : "";
+            } catch (error: any) {
+              if (error.response?.status === 403 && openWebView) {
+                console.log(
+                  `hubcloudExtractor: WAF detected (403) for ${vcloudLink}, using solver...`,
+                );
+                const vcloudBaseUrl = vcloudLink.split("/").slice(0, 3).join("/");
+                const cleanHeaders2 = { ...reqHeaders, Referer: vcloudBaseUrl };
+
+                const wafResult = await openWebView(vcloudBaseUrl, {
+                  title: "Solve the captcha below and click done",
+                  description: "Required to bypass anti-bot protection.",
+                  headers: cleanHeaders2,
+                  waitForCookie: "cf_clearance",
+                  force: true,
+                });
+                if (wafResult.userAgent) reqHeaders["User-Agent"] = wafResult.userAgent;
+                reqHeaders["Cookie"] =
+                  (reqHeaders["Cookie"] ? reqHeaders["Cookie"] + "; " : "") +
+                  wafResult.cookies;
+                const retryRes = await axios.get(vcloudLink, { headers: reqHeaders, signal });
+                return typeof retryRes.data === "string" ? retryRes.data : "";
+              }
+              throw error;
+            }
+          })()
+        : Promise.resolve("");
+
+    const [preResults, fetchedVcloudText] = await Promise.all([
+      Promise.all(preTasks),
+      step2Promise,
+    ]);
+    for (const gfStream of preResults) {
       if (gfStream && !streamLinks.some((s) => s.link === gfStream.link)) {
         streamLinks.push(gfStream);
       }
     }
-
-    let vcloudText = "";
-    if (vcloudLink && !vcloudLink.includes("gofile.io") && vcloudLink !== resolvedLink) {
-      try {
-        const vcloudRes = await axios.get(vcloudLink, { headers, signal });
-        vcloudText = vcloudRes.data;
-      } catch (error: any) {
-        if (error.response?.status === 403 && openWebView) {
-          console.log(
-            `hubcloudExtractor: WAF detected (403) for ${vcloudLink}, using solver...`,
-          );
-          const vcloudBaseUrl = vcloudLink.split("/").slice(0, 3).join("/");
-          const cleanHeaders2 = { ...headers, Referer: vcloudBaseUrl };
-
-
-          const wafResult = await openWebView(vcloudBaseUrl, {
-            title: "Solve the captcha below and click done",
-            description: "Required to bypass anti-bot protection.",
-            headers: cleanHeaders2,
-            waitForCookie: "cf_clearance",
-            force: true,
-          });
-          if (wafResult.userAgent) headers["User-Agent"] = wafResult.userAgent;
-          headers["Cookie"] =
-            (headers["Cookie"] ? headers["Cookie"] + "; " : "") +
-            wafResult.cookies;
-          const retryRes = await axios.get(vcloudLink, { headers, signal });
-          vcloudText = retryRes.data;
-        } else {
-          throw error;
-        }
-      }
-    }
+    vcloudText = fetchedVcloudText || (vcloudLink === resolvedLink ? vLinkText : "");
     const $ = cheerio.load(vcloudText);
     // console.log("vcloudRes", $.text());
 
-    const linkClass = $(".btn-success.btn-lg.h6,.btn-danger,.btn-secondary");
+    const seenHrefs = new Set<string>();
+    const linkClass = $(
+      ".btn-success.btn-lg.h6,.btn-danger,.btn-secondary,a.btn-primary.btn-lg,a.btn-info.btn-lg,a#pxl-1,a#fsl",
+    );
+    const redirectedPixelDrainUrl = getRedirectedPixelDrainUrl(
+      vLinkText,
+      vcloudText,
+    );
+
+    const buttonTasks: Array<Promise<any[]>> = [];
     for (const element of linkClass) {
       const itm = $(element);
-      let link = itm.attr("href") || "";
+      let link = (itm.attr("href") || "").trim();
+      if (!link || link === "#" || link.startsWith("javascript:")) {
+        continue;
+      }
+      if (seenHrefs.has(link)) continue;
+      seenHrefs.add(link);
 
       switch (true) {
-        case link?.includes("pixeld"):
+        case link.includes("pixeld"): {
           console.log("Pixeldrain link found:", link);
-          if (!link?.includes("api")) {
-            const redirectedPixelDrainUrl = getRedirectedPixelDrainUrl(
-              vLinkText,
-              vcloudText,
-            );
-            if (redirectedPixelDrainUrl) {
+          if (!link.includes("api")) {
+            if (
+              redirectedPixelDrainUrl &&
+              (link.includes("negn6f") || itm.attr("id") === "pxl-1")
+            ) {
               console.log(
                 "Special case for token negn6f",
                 redirectedPixelDrainUrl,
@@ -450,61 +539,96 @@ export async function hubcloudExtractor(
             }
 
             const token = link.split("/").pop()?.split("?")[0];
-            const baseUrl = link.split("/").slice(0, -2).join("/");
-            link = `${baseUrl}/api/file/${token}?download`;
+            const pdBase = link.split("/").slice(0, -2).join("/");
+            link = `${pdBase}/api/file/${token}?download`;
           }
           streamLinks.push({ server: "Pixeldrain", link: link, type: "mkv" });
           break;
+        }
 
-        case link?.includes(".dev") && !link?.includes("/?id="):
-          streamLinks.push({ server: "CF Worker", link: link, type: "mkv" });
+        case link.includes(".dev") && !link.includes("/?id="): {
+          const workerLink = link;
+          buttonTasks.push(
+            verifyDirectMediaUrl(workerLink, reqHeaders, signal, axios).then((ok) =>
+              ok ? [{ server: "CF Worker", link: workerLink, type: "mkv" }] : [],
+            ),
+          );
           break;
+        }
 
-        case link?.includes("hubcloud") || link?.includes("/?id="):
+        case link.includes("hubcloud") || link.includes("/?id="): {
           if (isTboxLink(link, itm.text())) {
             console.log("hubcloudExtractor: skipping TBOX archive page:", link);
             break;
           }
-          try {
-            const newLink = await resolveGdriveRedirect(
-              link,
-              headers,
-              signal,
-              axios,
+          const gdriveCandidate = link;
+          buttonTasks.push(
+            (async () => {
+              try {
+                const newLink = await resolveGdriveRedirect(
+                  gdriveCandidate,
+                  reqHeaders,
+                  signal,
+                  axios,
+                );
+                if (newLink) {
+                  return [
+                    {
+                      server: "GDrive (download only)",
+                      link: newLink,
+                      type: "mkv",
+                    },
+                  ];
+                }
+                console.log(
+                  "hubcloudExtractor: skipping unresolved/HTML GDrive link:",
+                  gdriveCandidate,
+                );
+              } catch (error) {
+                console.log("hubcloudExtractor error in hubcloud link: ", error);
+              }
+              return [];
+            })(),
+          );
+          break;
+        }
+
+        case link.includes("gofile.io"): {
+          const gofileCandidate = link;
+          buttonTasks.push(
+            resolveGofileLink(gofileCandidate, axios, providerContext).then((gfStream) =>
+              gfStream ? [gfStream] : [],
+            ),
+          );
+          break;
+        }
+
+        case link.includes("transfer.it"): {
+          const trMatch = link.match(/\/t\/([a-zA-Z0-9_-]+)/);
+          if (trMatch?.[1]) {
+            const transferId = trMatch[1];
+            buttonTasks.push(
+              transferitExtractor(transferId, axios, reqHeaders["User-Agent"])
+                .then((ddl) =>
+                  ddl ? [{ server: "Transfer.it", link: ddl, type: "mkv" }] : [],
+                )
+                .catch(() => []),
             );
-            if (newLink) {
-              streamLinks.push({
-                server: "GDrive (download only)",
-                link: newLink,
-                type: "mkv",
-              });
-            } else {
-              console.log(
-                "hubcloudExtractor: skipping unresolved/HTML GDrive link:",
-                link,
-              );
-            }
-          } catch (error) {
-            console.log("hubcloudExtractor error in hubcloud link: ", error);
           }
           break;
+        }
 
-        case link?.includes("gofile.io"):
-          try {
-            const gfStream = await resolveGofileLink(link, axios, providerContext);
-            if (gfStream && !streamLinks.some((s) => s.link === gfStream.link)) {
-              streamLinks.push(gfStream);
-            }
-          } catch (error) {
-            console.log("hubcloudExtractor error in gofile link: ", error);
-          }
+        case link.includes("cloudflarestorage"): {
+          const storageLink = link;
+          buttonTasks.push(
+            verifyDirectMediaUrl(storageLink, reqHeaders, signal, axios).then((ok) =>
+              ok ? [{ server: "CF Storage", link: storageLink, type: "mkv" }] : [],
+            ),
+          );
           break;
+        }
 
-        case link?.includes("cloudflarestorage"):
-          streamLinks.push({ server: "CF Storage", link: link, type: "mkv" });
-          break;
-
-        case link?.includes("fastdl") || link?.includes("fsl."):
+        case link.includes("fastdl") || link.includes("fsl."):
           streamLinks.push({ server: "FastDl", link: link, type: "mkv" });
           break;
 
@@ -517,11 +641,26 @@ export async function hubcloudExtractor(
           break;
 
         default:
-          if (link?.includes(".mkv") || link?.includes("?token=")) {
-            const serverName = "CF Worker";
-            streamLinks.push({ server: serverName, link: link, type: "mkv" });
+          if (link.includes(".mkv") || link.includes("?token=")) {
+            const candidateUrl = link;
+            buttonTasks.push(
+              verifyDirectMediaUrl(candidateUrl, reqHeaders, signal, axios).then((ok) =>
+                ok ? [{ server: "CF Worker", link: candidateUrl, type: "mkv" }] : [],
+              ),
+            );
           }
           break;
+      }
+    }
+
+    if (buttonTasks.length > 0) {
+      const settled = await Promise.all(buttonTasks);
+      for (const batch of settled) {
+        for (const item of batch) {
+          if (item?.link && !streamLinks.some((s) => s.link === item.link)) {
+            streamLinks.push(item);
+          }
+        }
       }
     }
 

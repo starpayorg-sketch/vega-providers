@@ -16,7 +16,7 @@
   {
     "display_name": "VMovies",
     "value": "vega",
-    "version": "2.55",
+    "version": "2.56",
     "icon": "https://cdn.jsdelivr.net/gh/starpayorg-sketch/vega-providers@main/assets/vega.png",
     "type": "global",
     "disabled": false,
