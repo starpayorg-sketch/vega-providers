@@ -1,10 +1,12 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.1
+// @vega-version 1.0.3
 "use strict";
 
 var PLAY4U = "https://play4u.org";
+var SEVEN_MOVIES = "https://7movies.la";
 var STREAMRIP = "https://streamrip.fun";
 var EMBED_HEADERS = { Referer: "https://netvlyx.pages.dev/" };
+var SEVEN_HEADERS = { Referer: "https://7movies.la/" };
 
 function decodeHashMeta(rawLink) {
   var hashIdx = rawLink.indexOf("#mome=");
@@ -188,21 +190,31 @@ async function resolveMirror(mirror, providerContext, signal) {
   }
 }
 
-async function resolveSequentialPool(mirrors, providerContext, signal, concurrency) {
+async function resolveSequentialPool(mirrors, providerContext, signal, concurrency, budgetMs) {
   var results = [];
   var idx = 0;
-  var workerCount = Math.min(concurrency || 1, mirrors.length);
+  var stopped = false;
+  var limitMs = budgetMs || 3200;
+  var timer = setTimeout(function () { stopped = true; }, limitMs);
+  var workerCount = Math.min(concurrency || 3, mirrors.length);
   async function worker() {
-    while (idx < mirrors.length) {
+    while (!stopped && idx < mirrors.length) {
       var mine = mirrors[idx++];
       var out = await resolveMirror(mine, providerContext, signal);
       if (out) results.push(out);
-      await sleep(160);
     }
   }
-  var workers = [];
-  for (var i = 0; i < workerCount; i++) workers.push(worker());
-  await Promise.all(workers);
+  try {
+    var workers = [];
+    for (var i = 0; i < workerCount; i++) workers.push(worker());
+    await Promise.race([
+      Promise.all(workers),
+      new Promise(function (resolve) { setTimeout(resolve, limitMs); })
+    ]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+  }
   return results;
 }
 
@@ -250,13 +262,142 @@ function selectBalancedSiblings(allMirrors, clickedUrl, preferredQuality, limit)
   return picked;
 }
 
-exports.getStream = async function ({ link, signal, providerContext }) {
+function buildSevenMoviesBackups(cleanUrl, meta, typeHint) {
+  var tmdb = String((meta && meta.tmdb) || "").trim();
+  var isTv = typeHint === "series" || (Number(meta && meta.season) > 0 && Number(meta && meta.episode) > 0);
+  var season = Number(meta && meta.season) || 1;
+  var episode = Number(meta && meta.episode) || 1;
+
+  var sevenMatch = cleanUrl.match(/7movies\.la\/(movie|tv)\/(\d+)/i);
+  if (sevenMatch) {
+    isTv = sevenMatch[1].toLowerCase() === "tv";
+    if (!/^\d+$/.test(tmdb)) tmdb = sevenMatch[2];
+    try {
+      var u = new URL(cleanUrl);
+      var qs = Number(u.searchParams.get("season"));
+      var qe = Number(u.searchParams.get("episode"));
+      if (qs > 0) season = qs;
+      if (qe > 0) episode = qe;
+    } catch (_) {}
+  }
+
+  if (!/^\d+$/.test(tmdb)) {
+    var srMatch = String((meta && meta.pageUrl) || cleanUrl).match(/streamrip\.fun\/(?:movie|tv)\/(\d+)(?:\/(\d+)\/(\d+))?/i);
+    if (srMatch) {
+      tmdb = srMatch[1];
+      if (srMatch[2] && srMatch[3]) {
+        isTv = true;
+        season = Number(srMatch[2]) || season;
+        episode = Number(srMatch[3]) || episode;
+      }
+    }
+  }
+
+  if (!/^\d+$/.test(tmdb)) return [];
+
+  if (isTv) {
+    return [
+      {
+        server: "7Movies Backup (Player)",
+        quality: "Auto",
+        link: SEVEN_MOVIES + "/tv/" + tmdb + "/watch?season=" + season + "&episode=" + episode,
+        type: "embed",
+        headers: SEVEN_HEADERS
+      },
+      {
+        server: "7Movies · Cinezo",
+        quality: "Auto",
+        link: "https://player.cinezo.live/embed/tv/" + tmdb + "/" + season + "/" + episode + "?autoplay=true",
+        type: "embed",
+        headers: SEVEN_HEADERS
+      },
+      {
+        server: "7Movies · VidQueen",
+        quality: "Auto",
+        link: "https://player.vidqueen.st/embed/tv/" + tmdb + "/" + season + "/" + episode + "?primarycolor=e8e6e1&autoplay=true",
+        type: "embed",
+        headers: SEVEN_HEADERS
+      },
+      {
+        server: "7Movies · Atlantic",
+        quality: "Auto",
+        link: "https://atlantic.st/embed/tv/" + tmdb + "/" + season + "/" + episode,
+        type: "embed",
+        headers: SEVEN_HEADERS
+      },
+      {
+        server: "7Movies · Vidy",
+        quality: "Auto",
+        link: "https://www.vidy.st/tv/" + tmdb + "/" + season + "/" + episode + "?color=e8e6e1&autoplay=true",
+        type: "embed",
+        headers: SEVEN_HEADERS
+      },
+      {
+        server: "7Movies · Vidly",
+        quality: "Auto",
+        link: "https://vidly.pro/tv/" + tmdb + "/" + season + "/" + episode + "?autoplay=true",
+        type: "embed",
+        headers: SEVEN_HEADERS
+      }
+    ];
+  }
+
+  return [
+    {
+      server: "7Movies Backup (Player)",
+      quality: "Auto",
+      link: SEVEN_MOVIES + "/movie/" + tmdb + "/watch",
+      type: "embed",
+      headers: SEVEN_HEADERS
+    },
+    {
+      server: "7Movies · Cinezo",
+      quality: "Auto",
+      link: "https://player.cinezo.live/embed/movie/" + tmdb + "?autoplay=true",
+      type: "embed",
+      headers: SEVEN_HEADERS
+    },
+    {
+      server: "7Movies · VidQueen",
+      quality: "Auto",
+      link: "https://player.vidqueen.st/embed/movie/" + tmdb + "?primarycolor=e8e6e1&autoplay=true",
+      type: "embed",
+      headers: SEVEN_HEADERS
+    },
+    {
+      server: "7Movies · Atlantic",
+      quality: "Auto",
+      link: "https://atlantic.st/embed/movie/" + tmdb,
+      type: "embed",
+      headers: SEVEN_HEADERS
+    },
+    {
+      server: "7Movies · Vidy",
+      quality: "Auto",
+      link: "https://www.vidy.st/movie/" + tmdb + "?color=e8e6e1&autoplay=true",
+      type: "embed",
+      headers: SEVEN_HEADERS
+    },
+    {
+      server: "7Movies · Vidly",
+      quality: "Auto",
+      link: "https://vidly.pro/movie/" + tmdb + "?autoplay=true",
+      type: "embed",
+      headers: SEVEN_HEADERS
+    }
+  ];
+}
+
+exports.getStream = async function ({ link, type, signal, providerContext }) {
   var raw = String(link || "").trim();
   if (!raw) throw new Error("Missing stream link.");
   var decoded = decodeHashMeta(raw);
   var cleanUrl = decoded.cleanUrl;
   var meta = decoded.meta || {};
   var play4u = buildPlay4uStream(cleanUrl, meta);
+  var sevenBackups = buildSevenMoviesBackups(cleanUrl, meta, type);
+  var isDirectSevenClick = /^https?:\/\/(?:www\.)?7movies\.la\//i.test(cleanUrl);
+  var isDirectPlay4uClick = /^https?:\/\/(?:www\.)?play4u\.org\//i.test(cleanUrl);
   var results = [];
   var seenUrls = Object.create(null);
 
@@ -265,6 +406,18 @@ exports.getStream = async function ({ link, signal, providerContext }) {
       seenUrls[item.link] = true;
       results.push(item);
     }
+  }
+
+  if (isDirectSevenClick) {
+    sevenBackups.forEach(pushUnique);
+    pushUnique(play4u);
+    if (results.length) return results;
+  }
+
+  if (isDirectPlay4uClick) {
+    pushUnique(play4u);
+    sevenBackups.forEach(pushUnique);
+    if (results.length) return results;
   }
 
   if (cleanUrl.indexOf("/get?") !== -1) {
@@ -288,11 +441,11 @@ exports.getStream = async function ({ link, signal, providerContext }) {
             Referer: STREAMRIP + "/"
           }),
           signal: signal,
-          timeout: 15000
+          timeout: 4500
         });
         var $ = providerContext.cheerio.load(typeof pageRes.data === "string" ? pageRes.data : "");
-        var siblings = selectBalancedSiblings(parseStreamripPage(pageRes.data, $), cleanUrl, meta.quality, 5);
-        var settled = await resolveSequentialPool(siblings, providerContext, signal, 1);
+        var siblings = selectBalancedSiblings(parseStreamripPage(pageRes.data, $), cleanUrl, meta.quality, 3);
+        var settled = await resolveSequentialPool(siblings, providerContext, signal, 3, 3000);
         settled.sort(function (a, b) {
           return serverPriority(a, meta.quality) - serverPriority(b, meta.quality);
         });
@@ -300,6 +453,7 @@ exports.getStream = async function ({ link, signal, providerContext }) {
       } catch (_) {}
     }
     pushUnique(play4u);
+    sevenBackups.forEach(pushUnique);
     if (results.length) return results;
     throw new Error("No direct playable stream returned by this mirror; try another mirror.");
   }
@@ -314,17 +468,18 @@ exports.getStream = async function ({ link, signal, providerContext }) {
           Referer: STREAMRIP + "/"
         }),
         signal: signal,
-        timeout: 15000
+        timeout: 3200
       });
       var $page = providerContext.cheerio.load(typeof targetRes.data === "string" ? targetRes.data : "");
-      var mirrors = selectBalancedSiblings(parseStreamripPage(targetRes.data, $page), "", meta.quality || "1080p", 6);
-      var resolvedList = await resolveSequentialPool(mirrors, providerContext, signal, 1);
+      var mirrors = selectBalancedSiblings(parseStreamripPage(targetRes.data, $page), "", meta.quality || "1080p", 3);
+      var resolvedList = await resolveSequentialPool(mirrors, providerContext, signal, 3, 2800);
       resolvedList.sort(function (a, b) {
         return serverPriority(a, meta.quality) - serverPriority(b, meta.quality);
       });
       resolvedList.forEach(pushUnique);
     } catch (_) {}
   }
+  sevenBackups.forEach(pushUnique);
 
   if (results.length) return results;
   throw new Error("No streams available for this title.");

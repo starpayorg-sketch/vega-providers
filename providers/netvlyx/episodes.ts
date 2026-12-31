@@ -43,7 +43,7 @@ async function fetchSkipTimings(
     const res = await axios.get(`${INTRODB_API}?${params.toString()}`, {
       headers: { Accept: "application/json" },
       signal,
-      timeout: 2500,
+      timeout: 1200,
     });
     const data = res && res.data;
     if (!data || typeof data !== "object") return [];
@@ -132,6 +132,7 @@ export const getEpisodes = async function ({
       const epMeta = encodeURIComponent(
         JSON.stringify({
           imdb: info.imdbId || "",
+          tmdb: info.tmdbId,
           season: info.season,
           episode: epNum,
           pageUrl: epPage,

@@ -7,7 +7,7 @@
   {
     "display_name": "NetVlyx",
     "value": "netvlyx",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "icon": "https://cdn.jsdelivr.net/gh/starpayorg-sketch/vega-providers@main/assets/netvlyx.png",
     "type": "global",
     "disabled": false,

@@ -1,9 +1,10 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.1
+// @vega-version 1.0.3
 "use strict";
 
 var TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
 var PLAY4U = "https://play4u.org";
+var SEVEN_MOVIES = "https://7movies.la";
 var STREAMRIP = "https://streamrip.fun";
 var IMG_ORIGINAL = "https://image.tmdb.org/t/p/original";
 var IMG_W500 = "https://image.tmdb.org/t/p/w500";
@@ -43,7 +44,7 @@ function pickBestLogo(logos) {
   return IMG_W500 + pool[0].file_path;
 }
 
-function parseStreamripMirrors(html, $, pageUrl, imdbId) {
+function parseStreamripMirrors(html, $, pageUrl, imdbId, tmdbId) {
   var seen = Object.create(null);
   var items = [];
   $("a[href]").each(function (_, el) {
@@ -77,7 +78,8 @@ function parseStreamripMirrors(html, $, pageUrl, imdbId) {
       languages: languages,
       size: size,
       pageUrl: pageUrl,
-      imdb: imdbId
+      imdb: imdbId,
+      tmdb: tmdbId
     }));
 
     items.push({
@@ -136,6 +138,7 @@ exports.getMeta = async function ({ link, signal, providerContext }) {
     timeout: 15000
   });
   var data = (res && res.data) || {};
+  var tmdbId = String(data.id || target.id);
   var imdbId = String((data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "").trim();
   var date = String(data.release_date || data.first_air_date || "");
   var year = date ? date.slice(0, 4) : "";
@@ -184,10 +187,30 @@ exports.getMeta = async function ({ link, signal, providerContext }) {
         timeout: 15000
       });
       var $ = providerContext.cheerio.load(typeof pageRes.data === "string" ? pageRes.data : "");
-      var mirrors = parseStreamripMirrors(pageRes.data, $, pageUrl, imdbId);
+      var mirrors = parseStreamripMirrors(pageRes.data, $, pageUrl, imdbId, tmdbId);
       linkList = groupMovieLinks(mirrors);
     } catch (_) {
       linkList = [];
+    }
+
+    if (/^\d+$/.test(tmdbId)) {
+      var sevenMeta = encodeURIComponent(JSON.stringify({
+        server: "7Movies",
+        quality: "Auto",
+        imdb: imdbId,
+        tmdb: tmdbId,
+        type: "movie",
+        pageUrl: pageUrl
+      }));
+      linkList.push({
+        title: "7Movies Backup Player (Embed)",
+        quality: "Auto",
+        directLinks: [{
+          title: "7Movies Embed · Multi-Server Backup",
+          link: SEVEN_MOVIES + "/movie/" + tmdbId + "/watch#mome=" + sevenMeta,
+          type: "movie"
+        }]
+      });
     }
 
     if (/^tt\d+$/i.test(imdbId)) {
@@ -195,6 +218,7 @@ exports.getMeta = async function ({ link, signal, providerContext }) {
         server: "Play4u",
         quality: "Auto",
         imdb: imdbId,
+        tmdb: tmdbId,
         pageUrl: pageUrl
       }));
       linkList.unshift({

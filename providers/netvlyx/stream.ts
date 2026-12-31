@@ -1,8 +1,10 @@
 import { ProviderContext, Stream } from "../types";
 
 const PLAY4U = "https://play4u.org";
+const SEVEN_MOVIES = "https://7movies.la";
 const STREAMRIP = "https://streamrip.fun";
 const EMBED_HEADERS = { Referer: "https://netvlyx.pages.dev/" };
+const SEVEN_HEADERS = { Referer: "https://7movies.la/" };
 
 interface MirrorItem {
   url: string;
@@ -235,21 +237,33 @@ async function resolveSequentialPool(
   providerContext: ProviderContext,
   signal: AbortSignal | undefined,
   concurrency: number,
+  budgetMs = 3200,
 ): Promise<Stream[]> {
   const results: Stream[] = [];
   let idx = 0;
-  const workerCount = Math.min(concurrency || 1, mirrors.length);
+  let stopped = false;
+  const timer = setTimeout(() => {
+    stopped = true;
+  }, budgetMs);
+  const workerCount = Math.min(concurrency || 3, mirrors.length);
   async function worker() {
-    while (idx < mirrors.length) {
+    while (!stopped && idx < mirrors.length) {
       const mine = mirrors[idx++];
       const out = await resolveMirror(mine, providerContext, signal);
       if (out) results.push(out);
-      await sleep(160);
     }
   }
-  const workers: Promise<void>[] = [];
-  for (let i = 0; i < workerCount; i++) workers.push(worker());
-  await Promise.all(workers);
+  try {
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < workerCount; i++) workers.push(worker());
+    await Promise.race([
+      Promise.all(workers),
+      new Promise<void>((resolve) => setTimeout(resolve, budgetMs)),
+    ]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+  }
   return results;
 }
 
@@ -302,12 +316,148 @@ function selectBalancedSiblings(
   return picked;
 }
 
+function buildSevenMoviesBackups(
+  cleanUrl: string,
+  meta: Record<string, any>,
+  typeHint?: string,
+): Stream[] {
+  let tmdb = String(meta.tmdb || "").trim();
+  let isTv =
+    typeHint === "series" ||
+    (Number(meta.season) > 0 && Number(meta.episode) > 0);
+  let season = Number(meta.season) || 1;
+  let episode = Number(meta.episode) || 1;
+
+  const sevenMatch = cleanUrl.match(/7movies\.la\/(movie|tv)\/(\d+)/i);
+  if (sevenMatch) {
+    isTv = sevenMatch[1].toLowerCase() === "tv";
+    if (!/^\d+$/.test(tmdb)) tmdb = sevenMatch[2];
+    try {
+      const u = new URL(cleanUrl);
+      const qs = Number(u.searchParams.get("season"));
+      const qe = Number(u.searchParams.get("episode"));
+      if (qs > 0) season = qs;
+      if (qe > 0) episode = qe;
+    } catch {}
+  }
+
+  if (!/^\d+$/.test(tmdb)) {
+    const srMatch = String(meta.pageUrl || cleanUrl).match(
+      /streamrip\.fun\/(?:movie|tv)\/(\d+)(?:\/(\d+)\/(\d+))?/i,
+    );
+    if (srMatch) {
+      tmdb = srMatch[1];
+      if (srMatch[2] && srMatch[3]) {
+        isTv = true;
+        season = Number(srMatch[2]) || season;
+        episode = Number(srMatch[3]) || episode;
+      }
+    }
+  }
+
+  if (!/^\d+$/.test(tmdb)) return [];
+
+  if (isTv) {
+    return [
+      {
+        server: "7Movies Backup (Player)",
+        quality: "Auto",
+        link: `${SEVEN_MOVIES}/tv/${tmdb}/watch?season=${season}&episode=${episode}`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+      {
+        server: "7Movies · Cinezo",
+        quality: "Auto",
+        link: `https://player.cinezo.live/embed/tv/${tmdb}/${season}/${episode}?autoplay=true`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+      {
+        server: "7Movies · VidQueen",
+        quality: "Auto",
+        link: `https://player.vidqueen.st/embed/tv/${tmdb}/${season}/${episode}?primarycolor=e8e6e1&autoplay=true`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+      {
+        server: "7Movies · Atlantic",
+        quality: "Auto",
+        link: `https://atlantic.st/embed/tv/${tmdb}/${season}/${episode}`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+      {
+        server: "7Movies · Vidy",
+        quality: "Auto",
+        link: `https://www.vidy.st/tv/${tmdb}/${season}/${episode}?color=e8e6e1&autoplay=true`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+      {
+        server: "7Movies · Vidly",
+        quality: "Auto",
+        link: `https://vidly.pro/tv/${tmdb}/${season}/${episode}?autoplay=true`,
+        type: "embed",
+        headers: SEVEN_HEADERS,
+      },
+    ];
+  }
+
+  return [
+    {
+      server: "7Movies Backup (Player)",
+      quality: "Auto",
+      link: `${SEVEN_MOVIES}/movie/${tmdb}/watch`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · Cinezo",
+      quality: "Auto",
+      link: `https://player.cinezo.live/embed/movie/${tmdb}?autoplay=true`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · VidQueen",
+      quality: "Auto",
+      link: `https://player.vidqueen.st/embed/movie/${tmdb}?primarycolor=e8e6e1&autoplay=true`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · Atlantic",
+      quality: "Auto",
+      link: `https://atlantic.st/embed/movie/${tmdb}`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · Vidy",
+      quality: "Auto",
+      link: `https://www.vidy.st/movie/${tmdb}?color=e8e6e1&autoplay=true`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+    {
+      server: "7Movies · Vidly",
+      quality: "Auto",
+      link: `https://vidly.pro/movie/${tmdb}?autoplay=true`,
+      type: "embed",
+      headers: SEVEN_HEADERS,
+    },
+  ];
+}
+
 export const getStream = async function ({
   link,
+  type,
   signal,
   providerContext,
 }: {
   link: string;
+  type?: string;
   signal?: AbortSignal;
   providerContext: ProviderContext;
 }): Promise<Stream[]> {
@@ -317,6 +467,13 @@ export const getStream = async function ({
   const cleanUrl = decoded.cleanUrl;
   const meta = decoded.meta || {};
   const play4u = buildPlay4uStream(cleanUrl, meta);
+  const sevenBackups = buildSevenMoviesBackups(cleanUrl, meta, type);
+  const isDirectSevenClick = /^https?:\/\/(?:www\.)?7movies\.la\//i.test(
+    cleanUrl,
+  );
+  const isDirectPlay4uClick = /^https?:\/\/(?:www\.)?play4u\.org\//i.test(
+    cleanUrl,
+  );
   const results: Stream[] = [];
   const seenUrls: Record<string, boolean> = Object.create(null);
 
@@ -326,6 +483,19 @@ export const getStream = async function ({
       results.push(item);
     }
   };
+
+  if (isDirectSevenClick) {
+    sevenBackups.forEach(pushUnique);
+    pushUnique(play4u);
+    if (results.length) return results;
+  }
+
+  // Play4u embed clicks resolve instantaneously (0ms) with 7Movies backups queued behind
+  if (isDirectPlay4uClick) {
+    pushUnique(play4u);
+    sevenBackups.forEach(pushUnique);
+    if (results.length) return results;
+  }
 
   if (cleanUrl.indexOf("/get?") !== -1) {
     const primary = await resolveMirror(
@@ -349,7 +519,7 @@ export const getStream = async function ({
             Referer: STREAMRIP + "/",
           },
           signal,
-          timeout: 15000,
+          timeout: 4500,
         });
         const $ = providerContext.cheerio.load(
           typeof pageRes.data === "string" ? pageRes.data : "",
@@ -358,13 +528,14 @@ export const getStream = async function ({
           parseStreamripPage($),
           cleanUrl,
           meta.quality,
-          5,
+          3,
         );
         const settled = await resolveSequentialPool(
           siblings,
           providerContext,
           signal,
-          1,
+          3,
+          3000,
         );
         settled.sort(
           (a, b) =>
@@ -374,13 +545,14 @@ export const getStream = async function ({
       } catch {}
     }
     pushUnique(play4u);
+    sevenBackups.forEach(pushUnique);
     if (results.length) return results;
     throw new Error(
       "No direct playable stream returned by this mirror; try another mirror.",
     );
   }
 
-  // Play4u embed card or TV episode: put Play4u Embed first, then direct Streamrip mirrors
+  // Play4u embed card or TV episode: Play4u primary + fast bounded Streamrip check + 7Movies backups
   pushUnique(play4u);
   const pageUrl =
     cleanUrl.indexOf("streamrip.fun/") !== -1 ? cleanUrl : meta.pageUrl || "";
@@ -393,7 +565,7 @@ export const getStream = async function ({
           Referer: STREAMRIP + "/",
         },
         signal,
-        timeout: 15000,
+        timeout: 3200,
       });
       const $page = providerContext.cheerio.load(
         typeof targetRes.data === "string" ? targetRes.data : "",
@@ -402,13 +574,14 @@ export const getStream = async function ({
         parseStreamripPage($page),
         "",
         meta.quality || "1080p",
-        6,
+        3,
       );
       const resolvedList = await resolveSequentialPool(
         mirrors,
         providerContext,
         signal,
-        1,
+        3,
+        2800,
       );
       resolvedList.sort(
         (a, b) =>
@@ -417,6 +590,7 @@ export const getStream = async function ({
       resolvedList.forEach(pushUnique);
     } catch {}
   }
+  sevenBackups.forEach(pushUnique);
 
   if (results.length) return results;
   throw new Error("No streams available for this title.");

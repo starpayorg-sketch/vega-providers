@@ -1,5 +1,5 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.1
+// @vega-version 1.0.3
 "use strict";
 
 var TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
@@ -32,7 +32,7 @@ async function fetchSkipTimings(imdbId, tmdbId, season, episode, axios, signal) 
     var res = await axios.get(INTRODB_API + "?" + params.toString(), {
       headers: { Accept: "application/json" },
       signal: signal,
-      timeout: 2500
+      timeout: 1200
     });
     var data = res && res.data;
     if (!data || typeof data !== "object") return [];
@@ -100,6 +100,7 @@ exports.getEpisodes = async function ({ url, signal, providerContext }) {
       var epPage = STREAMRIP + "/tv/" + info.tmdbId + "/" + info.season + "/" + epNum;
       var epMeta = encodeURIComponent(JSON.stringify({
         imdb: info.imdbId || "",
+        tmdb: info.tmdbId,
         season: info.season,
         episode: epNum,
         pageUrl: epPage

@@ -1,5 +1,5 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.1
+// @vega-version 1.0.3
 "use strict";
 
 var catalog = [

@@ -2,6 +2,7 @@ import { Info, Link, ProviderContext } from "../types";
 
 const TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
 const PLAY4U = "https://play4u.org";
+const SEVEN_MOVIES = "https://7movies.la";
 const STREAMRIP = "https://streamrip.fun";
 const IMG_ORIGINAL = "https://image.tmdb.org/t/p/original";
 const IMG_W500 = "https://image.tmdb.org/t/p/w500";
@@ -51,6 +52,7 @@ function parseStreamripMirrors(
   $: any,
   pageUrl: string,
   imdbId: string,
+  tmdbId: string,
 ): MirrorRow[] {
   const seen: Record<string, boolean> = Object.create(null);
   const items: MirrorRow[] = [];
@@ -89,6 +91,7 @@ function parseStreamripMirrors(
         size,
         pageUrl,
         imdb: imdbId,
+        tmdb: tmdbId,
       }),
     );
 
@@ -159,6 +162,7 @@ export const getMeta = async function ({
     timeout: 15000,
   });
   const data = (res && res.data) || {};
+  const tmdbId = String(data.id || target.id);
   const imdbId = String(
     (data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "",
   ).trim();
@@ -220,10 +224,34 @@ export const getMeta = async function ({
       const $ = providerContext.cheerio.load(
         typeof pageRes.data === "string" ? pageRes.data : "",
       );
-      const mirrors = parseStreamripMirrors($, pageUrl, imdbId);
+      const mirrors = parseStreamripMirrors($, pageUrl, imdbId, tmdbId);
       linkList = groupMovieLinks(mirrors);
     } catch {
       linkList = [];
+    }
+
+    if (/^\d+$/.test(tmdbId)) {
+      const sevenMeta = encodeURIComponent(
+        JSON.stringify({
+          server: "7Movies",
+          quality: "Auto",
+          imdb: imdbId,
+          tmdb: tmdbId,
+          type: "movie",
+          pageUrl,
+        }),
+      );
+      linkList.push({
+        title: "7Movies Backup Player (Embed)",
+        quality: "Auto",
+        directLinks: [
+          {
+            title: "7Movies Embed · Multi-Server Backup",
+            link: `${SEVEN_MOVIES}/movie/${tmdbId}/watch#mome=${sevenMeta}`,
+            type: "movie",
+          },
+        ],
+      });
     }
 
     if (/^tt\d+$/i.test(imdbId)) {
@@ -232,6 +260,7 @@ export const getMeta = async function ({
           server: "Play4u",
           quality: "Auto",
           imdb: imdbId,
+          tmdb: tmdbId,
           pageUrl,
         }),
       );
