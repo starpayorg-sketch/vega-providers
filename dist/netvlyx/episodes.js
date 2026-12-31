@@ -1,5 +1,5 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.0
+// @vega-version 1.0.1
 "use strict";
 
 var TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
@@ -97,9 +97,16 @@ exports.getEpisodes = async function ({ url, signal, providerContext }) {
       if (skipEnabled && (info.imdbId || info.tmdbId) && list.length <= 25) {
         skip = await fetchSkipTimings(info.imdbId, info.tmdbId, info.season, epNum, providerContext.axios, signal);
       }
+      var epPage = STREAMRIP + "/tv/" + info.tmdbId + "/" + info.season + "/" + epNum;
+      var epMeta = encodeURIComponent(JSON.stringify({
+        imdb: info.imdbId || "",
+        season: info.season,
+        episode: epNum,
+        pageUrl: epPage
+      }));
       var item = {
         title: title,
-        link: STREAMRIP + "/tv/" + info.tmdbId + "/" + info.season + "/" + epNum,
+        link: epPage + "#mome=" + epMeta,
         description: ep.overview || "",
         image: ep.still_path ? IMG_W500 + ep.still_path : ""
       };

@@ -1,8 +1,9 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.0
+// @vega-version 1.0.1
 "use strict";
 
 var TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
+var PLAY4U = "https://play4u.org";
 var STREAMRIP = "https://streamrip.fun";
 var IMG_ORIGINAL = "https://image.tmdb.org/t/p/original";
 var IMG_W500 = "https://image.tmdb.org/t/p/w500";
@@ -42,7 +43,7 @@ function pickBestLogo(logos) {
   return IMG_W500 + pool[0].file_path;
 }
 
-function parseStreamripMirrors(html, $, pageUrl) {
+function parseStreamripMirrors(html, $, pageUrl, imdbId) {
   var seen = Object.create(null);
   var items = [];
   $("a[href]").each(function (_, el) {
@@ -75,7 +76,8 @@ function parseStreamripMirrors(html, $, pageUrl) {
       quality: quality,
       languages: languages,
       size: size,
-      pageUrl: pageUrl
+      pageUrl: pageUrl,
+      imdb: imdbId
     }));
 
     items.push({
@@ -134,7 +136,7 @@ exports.getMeta = async function ({ link, signal, providerContext }) {
     timeout: 15000
   });
   var data = (res && res.data) || {};
-  var imdbId = (data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "";
+  var imdbId = String((data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "").trim();
   var date = String(data.release_date || data.first_air_date || "");
   var year = date ? date.slice(0, 4) : "";
   var genres = Array.isArray(data.genres)
@@ -182,10 +184,28 @@ exports.getMeta = async function ({ link, signal, providerContext }) {
         timeout: 15000
       });
       var $ = providerContext.cheerio.load(typeof pageRes.data === "string" ? pageRes.data : "");
-      var mirrors = parseStreamripMirrors(pageRes.data, $, pageUrl);
+      var mirrors = parseStreamripMirrors(pageRes.data, $, pageUrl, imdbId);
       linkList = groupMovieLinks(mirrors);
     } catch (_) {
       linkList = [];
+    }
+
+    if (/^tt\d+$/i.test(imdbId)) {
+      var embedMeta = encodeURIComponent(JSON.stringify({
+        server: "Play4u",
+        quality: "Auto",
+        imdb: imdbId,
+        pageUrl: pageUrl
+      }));
+      linkList.unshift({
+        title: "Play4u Player (Embed)",
+        quality: "Auto",
+        directLinks: [{
+          title: "Play4u Embed · Multi-Audio + Subtitles",
+          link: PLAY4U + "/" + imdbId + "#mome=" + embedMeta,
+          type: "movie"
+        }]
+      });
     }
   }
 

@@ -1,8 +1,10 @@
 // @vega-provider netvlyx
-// @vega-version 1.0.0
+// @vega-version 1.0.1
 "use strict";
 
+var PLAY4U = "https://play4u.org";
 var STREAMRIP = "https://streamrip.fun";
+var EMBED_HEADERS = { Referer: "https://netvlyx.pages.dev/" };
 
 function decodeHashMeta(rawLink) {
   var hashIdx = rawLink.indexOf("#mome=");
@@ -13,6 +15,33 @@ function decodeHashMeta(rawLink) {
     meta = JSON.parse(decodeURIComponent(rawLink.slice(hashIdx + 6))) || {};
   } catch (_) {}
   return { cleanUrl: cleanUrl, meta: meta };
+}
+
+function buildPlay4uStream(cleanUrl, meta) {
+  if (/^https?:\/\/(?:www\.)?play4u\.org\//i.test(cleanUrl)) {
+    return {
+      server: "Play4u Embed",
+      quality: "Auto",
+      link: cleanUrl,
+      type: "embed",
+      headers: EMBED_HEADERS
+    };
+  }
+  var imdb = String((meta && meta.imdb) || "").trim();
+  if (!/^tt\d+$/i.test(imdb)) return null;
+  var season = Number(meta.season);
+  var episode = Number(meta.episode);
+  var embedUrl =
+    Number.isInteger(season) && season > 0 && Number.isInteger(episode) && episode > 0
+      ? PLAY4U + "/series/" + imdb + "/s-" + String(season).padStart(2, "0") + "/ep-" + String(episode).padStart(2, "0")
+      : PLAY4U + "/" + imdb;
+  return {
+    server: "Play4u Embed",
+    quality: "Auto",
+    link: embedUrl,
+    type: "embed",
+    headers: EMBED_HEADERS
+  };
 }
 
 function parseStreamripPage(html, $) {
@@ -227,8 +256,16 @@ exports.getStream = async function ({ link, signal, providerContext }) {
   var decoded = decodeHashMeta(raw);
   var cleanUrl = decoded.cleanUrl;
   var meta = decoded.meta || {};
+  var play4u = buildPlay4uStream(cleanUrl, meta);
   var results = [];
   var seenUrls = Object.create(null);
+
+  function pushUnique(item) {
+    if (item && item.link && !seenUrls[item.link]) {
+      seenUrls[item.link] = true;
+      results.push(item);
+    }
+  }
 
   if (cleanUrl.indexOf("/get?") !== -1) {
     var primary = await resolveMirror(
@@ -241,10 +278,7 @@ exports.getStream = async function ({ link, signal, providerContext }) {
       providerContext,
       signal
     );
-    if (primary && !seenUrls[primary.link]) {
-      seenUrls[primary.link] = true;
-      results.push(primary);
-    }
+    pushUnique(primary);
 
     if (meta.pageUrl) {
       try {
@@ -262,38 +296,36 @@ exports.getStream = async function ({ link, signal, providerContext }) {
         settled.sort(function (a, b) {
           return serverPriority(a, meta.quality) - serverPriority(b, meta.quality);
         });
-        for (var i = 0; i < settled.length; i++) {
-          var s = settled[i];
-          if (s && !seenUrls[s.link]) {
-            seenUrls[s.link] = true;
-            results.push(s);
-          }
-        }
+        settled.forEach(pushUnique);
       } catch (_) {}
     }
+    pushUnique(play4u);
     if (results.length) return results;
     throw new Error("No direct playable stream returned by this mirror; try another mirror.");
   }
 
-  var targetRes = await providerContext.axios.get(cleanUrl, {
-    headers: Object.assign({}, providerContext.commonHeaders, {
-      Accept: "text/html,application/xhtml+xml,*/*",
-      Referer: STREAMRIP + "/"
-    }),
-    signal: signal,
-    timeout: 15000
-  });
-  var $page = providerContext.cheerio.load(typeof targetRes.data === "string" ? targetRes.data : "");
-  var mirrors = selectBalancedSiblings(parseStreamripPage(targetRes.data, $page), "", meta.quality || "1080p", 7);
-  var resolvedList = await resolveSequentialPool(mirrors, providerContext, signal, 1);
-  resolvedList.forEach(function (s) {
-    if (s && !seenUrls[s.link]) {
-      seenUrls[s.link] = true;
-      results.push(s);
-    }
-  });
-  results.sort(function (a, b) {
-    return serverPriority(a, meta.quality) - serverPriority(b, meta.quality);
-  });
-  return results;
+  pushUnique(play4u);
+  var pageUrl = cleanUrl.indexOf("streamrip.fun/") !== -1 ? cleanUrl : (meta.pageUrl || "");
+  if (pageUrl) {
+    try {
+      var targetRes = await providerContext.axios.get(pageUrl, {
+        headers: Object.assign({}, providerContext.commonHeaders, {
+          Accept: "text/html,application/xhtml+xml,*/*",
+          Referer: STREAMRIP + "/"
+        }),
+        signal: signal,
+        timeout: 15000
+      });
+      var $page = providerContext.cheerio.load(typeof targetRes.data === "string" ? targetRes.data : "");
+      var mirrors = selectBalancedSiblings(parseStreamripPage(targetRes.data, $page), "", meta.quality || "1080p", 6);
+      var resolvedList = await resolveSequentialPool(mirrors, providerContext, signal, 1);
+      resolvedList.sort(function (a, b) {
+        return serverPriority(a, meta.quality) - serverPriority(b, meta.quality);
+      });
+      resolvedList.forEach(pushUnique);
+    } catch (_) {}
+  }
+
+  if (results.length) return results;
+  throw new Error("No streams available for this title.");
 };

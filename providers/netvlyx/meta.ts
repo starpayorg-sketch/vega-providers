@@ -1,6 +1,7 @@
 import { Info, Link, ProviderContext } from "../types";
 
 const TMDB_PROXY = "https://netvlyx.pages.dev/api/tmdb";
+const PLAY4U = "https://play4u.org";
 const STREAMRIP = "https://streamrip.fun";
 const IMG_ORIGINAL = "https://image.tmdb.org/t/p/original";
 const IMG_W500 = "https://image.tmdb.org/t/p/w500";
@@ -46,7 +47,11 @@ interface MirrorRow {
   link: string;
 }
 
-function parseStreamripMirrors($: any, pageUrl: string): MirrorRow[] {
+function parseStreamripMirrors(
+  $: any,
+  pageUrl: string,
+  imdbId: string,
+): MirrorRow[] {
   const seen: Record<string, boolean> = Object.create(null);
   const items: MirrorRow[] = [];
   $("a[href]").each((_: number, el: any) => {
@@ -83,6 +88,7 @@ function parseStreamripMirrors($: any, pageUrl: string): MirrorRow[] {
         languages,
         size,
         pageUrl,
+        imdb: imdbId,
       }),
     );
 
@@ -153,8 +159,9 @@ export const getMeta = async function ({
     timeout: 15000,
   });
   const data = (res && res.data) || {};
-  const imdbId =
-    (data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "";
+  const imdbId = String(
+    (data.external_ids && data.external_ids.imdb_id) || data.imdb_id || "",
+  ).trim();
   const date = String(data.release_date || data.first_air_date || "");
   const year = date ? date.slice(0, 4) : "";
   const genres: string[] = Array.isArray(data.genres)
@@ -213,10 +220,32 @@ export const getMeta = async function ({
       const $ = providerContext.cheerio.load(
         typeof pageRes.data === "string" ? pageRes.data : "",
       );
-      const mirrors = parseStreamripMirrors($, pageUrl);
+      const mirrors = parseStreamripMirrors($, pageUrl, imdbId);
       linkList = groupMovieLinks(mirrors);
     } catch {
       linkList = [];
+    }
+
+    if (/^tt\d+$/i.test(imdbId)) {
+      const embedMeta = encodeURIComponent(
+        JSON.stringify({
+          server: "Play4u",
+          quality: "Auto",
+          imdb: imdbId,
+          pageUrl,
+        }),
+      );
+      linkList.unshift({
+        title: "Play4u Player (Embed)",
+        quality: "Auto",
+        directLinks: [
+          {
+            title: "Play4u Embed · Multi-Audio + Subtitles",
+            link: `${PLAY4U}/${imdbId}#mome=${embedMeta}`,
+            type: "movie",
+          },
+        ],
+      });
     }
   }
 

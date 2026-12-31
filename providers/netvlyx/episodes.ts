@@ -128,9 +128,18 @@ export const getEpisodes = async function ({
           signal,
         );
       }
+      const epPage = `${STREAMRIP}/tv/${info.tmdbId}/${info.season}/${epNum}`;
+      const epMeta = encodeURIComponent(
+        JSON.stringify({
+          imdb: info.imdbId || "",
+          season: info.season,
+          episode: epNum,
+          pageUrl: epPage,
+        }),
+      );
       const item: EpisodeLink = {
         title,
-        link: `${STREAMRIP}/tv/${info.tmdbId}/${info.season}/${epNum}`,
+        link: `${epPage}#mome=${epMeta}`,
         description: ep.overview || "",
         image: ep.still_path ? IMG_W500 + ep.still_path : "",
       };

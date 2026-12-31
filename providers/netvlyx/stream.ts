@@ -1,6 +1,8 @@
 import { ProviderContext, Stream } from "../types";
 
+const PLAY4U = "https://play4u.org";
 const STREAMRIP = "https://streamrip.fun";
+const EMBED_HEADERS = { Referer: "https://netvlyx.pages.dev/" };
 
 interface MirrorItem {
   url: string;
@@ -11,16 +13,49 @@ interface MirrorItem {
 
 function decodeHashMeta(rawLink: string): {
   cleanUrl: string;
-  meta: Record<string, string>;
+  meta: Record<string, any>;
 } {
   const hashIdx = rawLink.indexOf("#mome=");
   if (hashIdx === -1) return { cleanUrl: rawLink, meta: {} };
   const cleanUrl = rawLink.slice(0, hashIdx);
-  let meta: Record<string, string> = {};
+  let meta: Record<string, any> = {};
   try {
     meta = JSON.parse(decodeURIComponent(rawLink.slice(hashIdx + 6))) || {};
   } catch {}
   return { cleanUrl, meta };
+}
+
+function buildPlay4uStream(
+  cleanUrl: string,
+  meta: Record<string, any>,
+): Stream | null {
+  if (/^https?:\/\/(?:www\.)?play4u\.org\//i.test(cleanUrl)) {
+    return {
+      server: "Play4u Embed",
+      quality: "Auto",
+      link: cleanUrl,
+      type: "embed",
+      headers: EMBED_HEADERS,
+    };
+  }
+  const imdb = String(meta.imdb || "").trim();
+  if (!/^tt\d+$/i.test(imdb)) return null;
+  const season = Number(meta.season);
+  const episode = Number(meta.episode);
+  const embedUrl =
+    Number.isInteger(season) &&
+    season > 0 &&
+    Number.isInteger(episode) &&
+    episode > 0
+      ? `${PLAY4U}/series/${imdb}/s-${String(season).padStart(2, "0")}/ep-${String(episode).padStart(2, "0")}`
+      : `${PLAY4U}/${imdb}`;
+  return {
+    server: "Play4u Embed",
+    quality: "Auto",
+    link: embedUrl,
+    type: "embed",
+    headers: EMBED_HEADERS,
+  };
 }
 
 function parseStreamripPage($: any): MirrorItem[] {
@@ -58,7 +93,10 @@ function normalizePlayableUrl(url: string): string {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
     // Never leak unresolved streamrip /get redirector links
-    if (/(?:^|\.)streamrip\.fun$/i.test(host) && u.pathname.indexOf("/get") === 0) {
+    if (
+      /(?:^|\.)streamrip\.fun$/i.test(host) &&
+      u.pathname.indexOf("/get") === 0
+    ) {
       return "";
     }
     // Rewrite Pixeldrain web page links to direct file stream endpoints
@@ -173,7 +211,11 @@ async function resolveMirror(
   signal?: AbortSignal,
 ): Promise<Stream | null> {
   try {
-    const resolved = await resolveGetRedirect(mirror.url, providerContext, signal);
+    const resolved = await resolveGetRedirect(
+      mirror.url,
+      providerContext,
+      signal,
+    );
     if (!resolved) return null;
     let label = mirror.server || "Direct";
     if (mirror.languages) label += " (" + mirror.languages + ")";
@@ -274,8 +316,16 @@ export const getStream = async function ({
   const decoded = decodeHashMeta(raw);
   const cleanUrl = decoded.cleanUrl;
   const meta = decoded.meta || {};
+  const play4u = buildPlay4uStream(cleanUrl, meta);
   const results: Stream[] = [];
   const seenUrls: Record<string, boolean> = Object.create(null);
+
+  const pushUnique = (item: Stream | null) => {
+    if (item && item.link && !seenUrls[item.link]) {
+      seenUrls[item.link] = true;
+      results.push(item);
+    }
+  };
 
   if (cleanUrl.indexOf("/get?") !== -1) {
     const primary = await resolveMirror(
@@ -288,10 +338,7 @@ export const getStream = async function ({
       providerContext,
       signal,
     );
-    if (primary && !seenUrls[primary.link]) {
-      seenUrls[primary.link] = true;
-      results.push(primary);
-    }
+    pushUnique(primary);
 
     if (meta.pageUrl) {
       try {
@@ -323,53 +370,54 @@ export const getStream = async function ({
           (a, b) =>
             serverPriority(a, meta.quality) - serverPriority(b, meta.quality),
         );
-        for (let i = 0; i < settled.length; i++) {
-          const s = settled[i];
-          if (s && !seenUrls[s.link]) {
-            seenUrls[s.link] = true;
-            results.push(s);
-          }
-        }
+        settled.forEach(pushUnique);
       } catch {}
     }
+    pushUnique(play4u);
     if (results.length) return results;
     throw new Error(
       "No direct playable stream returned by this mirror; try another mirror.",
     );
   }
 
-  const targetRes = await providerContext.axios.get(cleanUrl, {
-    headers: {
-      ...providerContext.commonHeaders,
-      Accept: "text/html,application/xhtml+xml,*/*",
-      Referer: STREAMRIP + "/",
-    },
-    signal,
-    timeout: 15000,
-  });
-  const $page = providerContext.cheerio.load(
-    typeof targetRes.data === "string" ? targetRes.data : "",
-  );
-  const mirrors = selectBalancedSiblings(
-    parseStreamripPage($page),
-    "",
-    meta.quality || "1080p",
-    7,
-  );
-  const resolvedList = await resolveSequentialPool(
-    mirrors,
-    providerContext,
-    signal,
-    1,
-  );
-  resolvedList.forEach((s) => {
-    if (s && !seenUrls[s.link]) {
-      seenUrls[s.link] = true;
-      results.push(s);
-    }
-  });
-  results.sort(
-    (a, b) => serverPriority(a, meta.quality) - serverPriority(b, meta.quality),
-  );
-  return results;
+  // Play4u embed card or TV episode: put Play4u Embed first, then direct Streamrip mirrors
+  pushUnique(play4u);
+  const pageUrl =
+    cleanUrl.indexOf("streamrip.fun/") !== -1 ? cleanUrl : meta.pageUrl || "";
+  if (pageUrl) {
+    try {
+      const targetRes = await providerContext.axios.get(pageUrl, {
+        headers: {
+          ...providerContext.commonHeaders,
+          Accept: "text/html,application/xhtml+xml,*/*",
+          Referer: STREAMRIP + "/",
+        },
+        signal,
+        timeout: 15000,
+      });
+      const $page = providerContext.cheerio.load(
+        typeof targetRes.data === "string" ? targetRes.data : "",
+      );
+      const mirrors = selectBalancedSiblings(
+        parseStreamripPage($page),
+        "",
+        meta.quality || "1080p",
+        6,
+      );
+      const resolvedList = await resolveSequentialPool(
+        mirrors,
+        providerContext,
+        signal,
+        1,
+      );
+      resolvedList.sort(
+        (a, b) =>
+          serverPriority(a, meta.quality) - serverPriority(b, meta.quality),
+      );
+      resolvedList.forEach(pushUnique);
+    } catch {}
+  }
+
+  if (results.length) return results;
+  throw new Error("No streams available for this title.");
 };
