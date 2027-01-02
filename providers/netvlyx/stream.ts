@@ -566,7 +566,7 @@ export const getStream = async function ({
           Referer: STREAMRIP + "/",
         },
         signal,
-        timeout: 3200,
+        timeout: 1600,
       });
       const $page = providerContext.cheerio.load(
         typeof targetRes.data === "string" ? targetRes.data : "",
@@ -581,8 +581,8 @@ export const getStream = async function ({
         mirrors,
         providerContext,
         signal,
-        3,
-        2800,
+        4,
+        1600,
       );
       resolvedList.sort(
         (a, b) =>
